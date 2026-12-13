@@ -10078,10 +10078,15 @@ enum RouterPart {
 /// may only reach /api/me and the MFA binding endpoints. The session is
 /// still issued by web_login so the console can show the binding card.
 async fn api_guard(
-    Extension(st): Extension<Arc<ApiState>>,
     req: axum::http::Request<Body>,
     next: axum::middleware::Next<Body>,
 ) -> Response {
+    // axum 0.5 from_fn only passes the request and Next, so the state has
+    // to come from the extensions inserted by the outer Extension layer.
+    let st = match req.extensions().get::<Arc<ApiState>>() {
+        Some(st) => st.clone(),
+        None => return next.run(req).await,
+    };
     let path = req.uri().path().to_string();
     // Long-lived rdt_ tokens are machine credentials: they are revoked on
     // password/MFA changes and expire on their own, so they do not need a
