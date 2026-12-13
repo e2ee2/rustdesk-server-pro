@@ -132,137 +132,6 @@ jobs:
             target/${{ matrix.job.target }}/release/rustdesk-utils
           if-no-files-found: error
 
-  # Deploy the amd64 build to the production server after a tag build.
-  # Required repository secrets: DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY.
-  # Optional: DEPLOY_PORT (default 22), DEPLOY_KNOWN_HOSTS (pins the host
-  # key; without it the runner falls back to ssh-keyscan).
-  deploy:
-    name: Deploy - linux-amd64
-    needs: build
-    if: needs.build.result == 'success' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    concurrency:
-      group: deploy-production
-      cancel-in-progress: false
-
-    steps:
-      - name: Download binaries
-        uses: actions/download-artifact@v4
-        with:
-          name: binaries-linux-amd64
-          path: dist
-
-      - name: Configure SSH
-        env:
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-        run: |
-          set -euo pipefail
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
-          if [ -n "${DEPLOY_KNOWN_HOSTS:-}" ]; then
-            printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          else
-            ssh-keyscan -p "$DEPLOY_PORT" "$DEPLOY_HOST" > ~/.ssh/known_hosts
-          fi
-          chmod 600 ~/.ssh/known_hosts
-
-      - name: Upload binaries
-        env:
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
-          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-        run: |
-          set -euo pipefail
-          OPTS="-o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes"
-          ssh $OPTS -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" \
-            "rm -rf /tmp/rustdesk-deploy-$GITHUB_RUN_ID && mkdir -p /tmp/rustdesk-deploy-$GITHUB_RUN_ID"
-          scp -P "$DEPLOY_PORT" $OPTS \
-            dist/hbbs dist/hbbr \
-            "$DEPLOY_USER@$DEPLOY_HOST:/tmp/rustdesk-deploy-$GITHUB_RUN_ID/"
-
-      - name: Install, restart, verify
-        env:
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
-          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-        run: |
-          set -euo pipefail
-          OPTS="-o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes"
-          ssh $OPTS -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" \
-            "GITHUB_RUN_ID=$GITHUB_RUN_ID bash -s" <<'REMOTE'
-          set -euo pipefail
-
-          SRC="/tmp/rustdesk-deploy-$GITHUB_RUN_ID"
-          UNIT=/etc/systemd/system/rustdesksignal.service
-          RELAY_UNIT=/etc/systemd/system/rustdeskrelay.service
-          TS=$(date +%Y%m%d-%H%M%S)
-          BK="/opt/rustdesk/deploy-backup/$TS"
-
-          sudo -n true || { echo "deploy user needs passwordless sudo" >&2; exit 1; }
-          [ -f "$UNIT" ] || { echo "$UNIT not found" >&2; exit 1; }
-
-          UNITS=rustdesksignal
-          [ -f "$RELAY_UNIT" ] && UNITS="$UNITS rustdeskrelay"
-
-          sudo install -d -m 0755 "$BK"
-          sudo cp -a /opt/rustdesk/hbbs /opt/rustdesk/hbbr "$BK"/ 2>/dev/null || true
-          sudo cp -a "$UNIT" "$BK"/
-
-          rollback() {
-            echo "deploy failed, rolling back" >&2
-            sudo cp -a "$BK/hbbs" "$BK/hbbr" /opt/rustdesk/ 2>/dev/null || true
-            sudo cp -a "$BK/rustdesksignal.service" "$UNIT" 2>/dev/null || true
-            sudo systemctl daemon-reload || true
-            sudo systemctl restart $UNITS || true
-          }
-
-          check_health() {
-            if command -v curl >/dev/null 2>&1; then
-              curl -fsS -o /dev/null http://127.0.0.1:21114/console/login || return 1
-            else
-              ss -ltn 2>/dev/null | grep -q ':21114' || return 1
-            fi
-            for u in $UNITS; do
-              sudo systemctl is-active --quiet "$u" || return 1
-            done
-          }
-
-          sudo install -m 0755 "$SRC/hbbs" /opt/rustdesk/hbbs.new
-          sudo install -m 0755 "$SRC/hbbr" /opt/rustdesk/hbbr.new
-          sudo mv -f /opt/rustdesk/hbbs.new /opt/rustdesk/hbbs
-          sudo mv -f /opt/rustdesk/hbbr.new /opt/rustdesk/hbbr
-
-          # First deploy of the API build: the unit still starts hbbs without
-          # the API flags, so append them once and keep the original args.
-          if ! grep -q -- '--api-listen' "$UNIT"; then
-            sudo sed -i -E 's#^ExecStart=/opt/rustdesk/hbbs(.*)$#ExecStart=/opt/rustdesk/hbbs\1 --api-listen "[::]:21114" --api-db api_v1.sqlite3#' "$UNIT"
-            sudo systemctl daemon-reload
-          fi
-
-          sudo systemctl restart $UNITS
-
-          ok=0
-          for i in $(seq 1 15); do
-            if check_health; then ok=1; break; fi
-            sleep 2
-          done
-          if [ "$ok" != "1" ]; then
-            rollback
-            exit 1
-          fi
-
-          # Keep the five most recent backups, drop the rest.
-          ls -1dt /opt/rustdesk/deploy-backup/*/ 2>/dev/null | tail -n +6 | xargs -r sudo rm -rf
-          rm -rf "$SRC"
-          echo "deployed: hbbs/hbbr replaced, units active, 21114 responding"
-          REMOTE
-
   # NOTE: disabled (if: false). The sqlx-macros proc-macro DLL fails to
   # load on the Windows runner (LoadLibraryExW error 1114), a pre-existing
   # failure also present on v44 code; disabling LTO did not fix it. The
@@ -362,16 +231,16 @@ jobs:
             ui\SignOutput\RustDeskServer.Setup.exe
           if-no-files-found: error
 
-  # github (draft) release with all binaries
-  # NOTE: releases are published manually (gh CLI + package_pro.sh assets,
-  # after release-copy review), so CI must not create draft releases here.
+  # github release with the linux binaries packed as zips
+  # Runs on tag pushes only. The release is published immediately so the
+  # zips can be downloaded from the Releases page without extra steps.
   release:
 
     name: Github release
-    if: false
-    needs: 
-      - build
-      - build-win
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    permissions:
+      contents: write
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -382,7 +251,6 @@ jobs:
           - { os: "linux", name: "armv7", suffix: "" }
           - { os: "linux", name: "i386", suffix: "" }
           #- { os: "linux", name: "amd64fb", suffix: "" }
-          - { os: "windows", name: "x86_64", suffix: "-unsigned" }
           
     steps:
 
@@ -404,7 +272,6 @@ jobs:
       - name: Create Release (${{ matrix.job.os }} - (${{ matrix.job.name }})
         uses: softprops/action-gh-release@v1
         with:
-          draft: true
           files: ${{ matrix.job.name }}/rustdesk-server-${{ matrix.job.os }}-${{ matrix.job.name }}${{ matrix.job.suffix }}.zip
             
   # docker build and push of single-arch images
