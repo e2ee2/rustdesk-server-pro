@@ -10080,7 +10080,7 @@ enum RouterPart {
 async fn api_guard(
     Extension(st): Extension<Arc<ApiState>>,
     req: axum::http::Request<Body>,
-    next: axum::middleware::Next,
+    next: axum::middleware::Next<Body>,
 ) -> Response {
     let path = req.uri().path().to_string();
     // Long-lived rdt_ tokens are machine credentials: they are revoked on
@@ -10117,7 +10117,7 @@ async fn api_guard(
 /// error responses produced by api_guard.
 async fn security_headers(
     req: axum::http::Request<Body>,
-    next: axum::middleware::Next,
+    next: axum::middleware::Next<Body>,
 ) -> Response {
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();

@@ -998,7 +998,7 @@ impl RendezvousServer {
                 "select ct.device_id from client_tokens ct left join users u on u.username = ct.username where ct.token = ? and ct.expires_at > ? and coalesce(u.disabled, 0) = 0",
             )
             .bind(&token_hash)
-            .bind(now())
+            .bind(now() as i64)
             .fetch_optional(&pool)
             .await
             {
