@@ -617,6 +617,105 @@ sudo systemctl stop rustdesk-relay-agent
 
 ---
 
+## 十四、GitHub Actions 构建与 Release 产物
+
+仓库通过 `.github/workflows/build.yaml` 在云端构建 Linux 二进制，并在版本 tag 推送时自动发布 GitHub Release。发布只提供下载文件，不包含自动部署；部署由运维人员按第 14.3 节手动完成。
+
+### 14.1 触发方式与构建矩阵
+
+| 触发方式 | 行为 |
+|---|---|
+| 推送版本 tag（如 `v1.1.17`） | 构建成功后自动创建 Release |
+| Actions 页面手动运行（`workflow_dispatch`） | 执行构建、Docker、debian 打包等任务，不创建 Release |
+
+构建在 `ubuntu-22.04` 上通过 `cross` 完成，矩阵包含四个 musl 目标：
+
+| Release 产物名 | Rust target |
+|---|---|
+| `amd64` | `x86_64-unknown-linux-musl` |
+| `arm64v8` | `aarch64-unknown-linux-musl` |
+| `armv7` | `armv7-unknown-linux-musleabihf` |
+| `i386` | `i686-unknown-linux-musl` |
+
+构建前工作流会从 `src/database.rs` 的 DDL 生成编译期 `db_v2.sqlite3` 并重写 `.env`，这是 `sqlx` 宏类型检查所需，仓库中不需要保存该数据库文件。
+
+每个目标上传 artifact `binaries-linux-<产物名>`，内含 `hbbs`、`hbbr`、`rustdesk-utils`。
+
+### 14.2 Release 发布
+
+`release` job 只在 tag 推送时运行，依赖 `build` 成功，并声明 `contents: write` 权限以创建 Release。四个架构各自打包后上传到同一个 Release：
+
+- 资产名：`rustdesk-server-linux-<产物名>.zip`
+- 压缩包内容：`hbbs`、`hbbr`、`rustdesk-utils`
+- 状态：正式发布（非 draft）
+- 页面地址：`https://github.com/<owner>/<repo>/releases/tag/<tag>`
+
+下载示例：
+
+```bash
+curl -fLO https://github.com/e2ee2/rustdesk-server-pro/releases/download/v1.1.17/rustdesk-server-linux-amd64.zip
+```
+
+产物为 musl 静态链接，`ldd hbbs` 显示 `not a dynamic executable`，不依赖服务器 glibc 版本，可直接替换 `/opt/rustdesk` 下的同名文件。
+
+### 14.3 用 Release 产物手动部署主服务器
+
+适用于第零节记录的 `/opt/rustdesk` + systemd 部署。替换前确认 `id_ed25519`、`id_ed25519.pub`、`db_v2.sqlite3`（含 `-wal`、`-shm`）已在备份中；服务器需安装 `curl` 与 `unzip`。
+
+```bash
+# 1. 停服务并备份二进制、数据库、密钥与 unit
+sudo systemctl stop rustdesksignal rustdeskrelay
+sudo cp -a /opt/rustdesk /opt/rustdesk.bak-$(date +%F)
+sudo cp /etc/systemd/system/rustdesksignal.service /etc/systemd/system/rustdeskrelay.service /root/
+
+# 2. 下载并解压（-j 去掉压缩包内的架构目录前缀）
+cd /tmp
+curl -fLO https://github.com/e2ee2/rustdesk-server-pro/releases/download/v1.1.17/rustdesk-server-linux-amd64.zip
+unzip -j -o rustdesk-server-linux-amd64.zip -d rustdesk-new
+
+# 3. 只替换二进制，数据库与密钥保持不动
+sudo install -m 0755 rustdesk-new/hbbs rustdesk-new/hbbr /opt/rustdesk/
+
+# 4. 检查 unit 是否已带 API 参数
+grep -n '^ExecStart' /etc/systemd/system/rustdesksignal.service
+
+# 5. 启动并验证
+sudo systemctl start rustdesksignal rustdeskrelay
+curl -I http://127.0.0.1:21114/console/login
+tail -f /var/log/rustdesk/signalserver.log
+```
+
+第 4 步输出若不含 `--api-listen`，需编辑 unit，在原有参数后追加（保留原有 `-k`/`KEY` 配置）：
+
+```ini
+ExecStart=/opt/rustdesk/hbbs --api-listen "[::]:21114" --api-db api_v1.sqlite3
+```
+
+保存后执行 `sudo systemctl daemon-reload`，再重新启动服务。
+
+回滚：停服务，恢复 `/opt/rustdesk.bak-*` 中的 `hbbs`、`hbbr` 与备份的 unit 文件，`daemon-reload` 后启动。`id_ed25519` 一旦丢失，所有已分发密钥的客户端都会失效。
+
+### 14.4 构建失败的常见原因
+
+| 报错 | 原因与处理 |
+|---|---|
+| `cannot find message_proto in hbb_common` | `libs/hbb_common` 版本过新。`protos/message.proto` 自提交 `e6fe9c3` 起被移除，应使用 `3d6fb2c` 或更早且仍包含该模块的提交。 |
+| `missing generics for struct axum::middleware::Next` / `function is expected to take 2 arguments` | 项目使用 axum 0.5。`Next` 必须写成 `Next<Body>`，且 `from_fn` 只接受 `(Request<Body>, Next<Body>)` 两个参数；状态需从 `Extension` 写入的请求扩展中读取。 |
+| `the trait bound u64: Encode<'_, Sqlite> is not satisfied` | sqlx 0.6 的 SQLite 后端不支持 `u64`，时间戳按 `i64` 绑定。 |
+| `cannot find trait Signature in crate signature` | `ed25519 1.5.0` 需要 `signature` 1.x，而 `ecdsa` 需要 2.x；`Cargo.lock` 必须同时保留 `signature 1.6.4` 与 `2.2.0` 两个版本，不要用 `cargo update` 重新统一。 |
+
+### 14.5 只发布二进制时的 Docker 任务
+
+工作流中的 Docker job 使用上游固定镜像名 `ghcr.io/wirh/rustdesk-server-pro`，fork 仓库没有该命名空间权限，tag 构建时 Docker job 会报：
+
+```text
+denied: permission_denied: The requested installation does not exist
+```
+
+该失败不影响 `build`、`release` 与 debian 包，Release 资产仍会正常生成，只是整体 run 显示为失败。只使用二进制时忽略这些 job 即可；如需 run 全绿，可给 Docker 相关 job 增加条件禁用。
+
+---
+
 ## 参考文件
 
 - `README.md:98-137`
@@ -624,3 +723,7 @@ sudo systemctl stop rustdesk-relay-agent
 - `docs/DEPLOY.md:541-552`
 - `docs/DEPLOY.md:694-701`
 - `docs/environment-variables.md:37-89`
+- `.github/workflows/build.yaml:46-133`（构建矩阵与产物）
+- `.github/workflows/build.yaml:237-275`（Release 发布）
+- `Cargo.toml:32-35`（axum、sqlx 版本约束）
+- `src/main.rs:24-28`（`--api-listen`、`--api-db`）
