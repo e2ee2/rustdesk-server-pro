@@ -1,0 +1,5 @@
+#!/command/with-contenv sh
+cd /data
+PARAMS="-k _"
+[ "${ENCRYPTED_ONLY}" = "0" ] && PARAMS=
+/usr/bin/hbbr $PARAMS

@@ -1,0 +1,31 @@
+target
+id*
+db*
+debian-build
+debian/.debhelper
+debian/debhelper-build-stamp
+.DS_Store
+.vscode
+src/version.rs
+db_v2.sqlite3
+test.*
+.idea
+api_v1.sqlite3
+server.env
+*.mmdb
+logs/
+clients/
+client-templates/
+.impeccable/
+
+# Internal product doc, kept locally only
+PRODUCT.md
+
+# Binaries staged into Docker build contexts by docker/build-local.sh
+# (CI stages them the same way); never commit them.
+/docker/rootfs/usr/bin/hbbs
+/docker/rootfs/usr/bin/hbbr
+/docker/rootfs/usr/bin/rustdesk-utils
+/docker-classic/hbbs
+/docker-classic/hbbr
+/docker-classic/rustdesk-utils
