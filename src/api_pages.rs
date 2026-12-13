@@ -312,6 +312,17 @@ const I18N={zh:{
 'pwd.old_ph':'当前使用的密码','pwd.new_ph':'新密码（至少 6 位）','pwd.confirm_ph':'再次输入新密码',
 'pwd.submit':'确认修改','pwd.ok':'密码已修改。其他设备上的登录已失效，请用新密码重新登录。',
 'pwd.mismatch':'两次输入的新密码不一致','pwd.empty_old':'请输入旧密码','pwd.short':'新密码至少 6 位',
+'mfa.title':'多因素认证','mfa.on':'已开启','mfa.off':'未开启','mfa.enable':'开启','mfa.disable':'关闭',
+'mfa.scan':'用验证器 App 扫码，或手动输入密钥','mfa.secret':'密钥','mfa.code':'验证码','mfa.code_ph':'6 位验证码或恢复码',
+'mfa.verify_enable':'验证并开启','mfa.recovery':'恢复码','mfa.recovery_warn':'恢复码只显示一次，请妥善保存。每个恢复码只能用一次。',
+'mfa.download':'下载恢复码','mfa.regen':'重新生成恢复码','mfa.left':'剩余恢复码','mfa.required':'管理员已强制开启 MFA，请先绑定验证器。',
+'mfa.set_required':'强制开启 MFA（所有用户须绑定验证器）','mfa.reset':'重置 MFA','mfa.reset_confirm':'重置 {n} 的 MFA？该用户需重新绑定。',
+'link.title':'链路诊断','link.relays':'中继节点 {o}/{t} 在线','link.no_relay':'未注册中继节点，连接走本机中继或直连。',
+'link.hbbr_down':'{n} 个在线节点的中继进程未运行，检查节点状态。','link.rotation':'轮询列表 {n} 条',
+'link.rotation_empty':'轮询列表为空，中继分配走默认地址。','link.devices':'设备 {o}/{t} 在线',
+'link.relayed':'{n} 台设备最近经中继连接，其余为直连或未连接。','link.all_relayed':'多数设备经中继连接，检查打洞与端口转发可降低延迟。',
+'relay.ai_prompt':'复制 AI 部署提示词','relay.ai_text':'帮我在这台机器上部署 RustDesk 中继节点：1) 下载并解压中继节点包（含 relay-agent 与 hbbr）；2) 在解压目录执行：{cmd}；3) 确认防火墙放行 TCP 21117 与 21119；4) 注册成功后告诉我节点名称，我在控制台把它加入轮询。注册链接只能用一次，不要转发。',
+'log.act.mfa_enable':'开启 MFA','log.act.mfa_disable':'关闭 MFA','log.act.mfa_recovery':'重新生成恢复码','log.act.mfa_reset':'重置 MFA',
 'nav.overview':'概览','nav.devices':'设备','nav.audit':'审计日志','nav.users':'用户管理','nav.tokens':'API key',
 'nav.genclient':'生成客户端','nav.settings':'服务器设置',
 'nav.g_devices':'设备与审计','nav.g_manage':'管理与工具','nav.collapse':'收起侧边栏',
@@ -490,6 +501,17 @@ const I18N={zh:{
 'pwd.old_ph':'Your current password','pwd.new_ph':'New password (at least 6 characters)','pwd.confirm_ph':'Enter the new password again',
 'pwd.submit':'Confirm change','pwd.ok':'Password changed. Other devices have been signed out; sign in again with the new password.',
 'pwd.mismatch':'The new passwords do not match','pwd.empty_old':'Enter the current password','pwd.short':'The new password must be at least 6 characters',
+'mfa.title':'Two-factor authentication','mfa.on':'On','mfa.off':'Off','mfa.enable':'Enable','mfa.disable':'Disable',
+'mfa.scan':'Scan with an authenticator app, or enter the secret manually','mfa.secret':'Secret','mfa.code':'Code','mfa.code_ph':'6-digit code or recovery code',
+'mfa.verify_enable':'Verify and enable','mfa.recovery':'Recovery codes','mfa.recovery_warn':'Recovery codes are shown only once. Save them somewhere safe. Each code works once.',
+'mfa.download':'Download recovery codes','mfa.regen':'Regenerate recovery codes','mfa.left':'Recovery codes left','mfa.required':'The admin requires MFA. Bind an authenticator first.',
+'mfa.set_required':'Require MFA (all users must bind an authenticator)','mfa.reset':'Reset MFA','mfa.reset_confirm':'Reset MFA for {n}? They will need to bind again.',
+'link.title':'Link Check','link.relays':'Relay nodes {o}/{t} online','link.no_relay':'No relay nodes registered; sessions use the local relay or direct connections.',
+'link.hbbr_down':'The relay process is not running on {n} online node(s); check node status.','link.rotation':'{n} rotation entries',
+'link.rotation_empty':'Rotation list is empty; relay assignment uses the default address.','link.devices':'Devices {o}/{t} online',
+'link.relayed':'{n} device(s) last connected via relay; the rest are direct or idle.','link.all_relayed':'Most devices connect via relay; check hole punching and port forwarding to cut latency.',
+'relay.ai_prompt':'Copy AI deployment prompt','relay.ai_text':'Help me deploy a RustDesk relay node on this machine: 1) download and extract the relay node package (relay-agent and hbbr); 2) in the extracted directory run: {cmd}; 3) make sure the firewall allows TCP 21117 and 21119; 4) after registration, tell me the node name so I can add it to the rotation in the console. The registration link works once; do not forward it.',
+'log.act.mfa_enable':'Enable MFA','log.act.mfa_disable':'Disable MFA','log.act.mfa_recovery':'Regenerate recovery codes','log.act.mfa_reset':'Reset MFA',
 'nav.overview':'Overview','nav.devices':'Devices','nav.audit':'Audit Log','nav.users':'User Management','nav.tokens':'API keys',
 'nav.genclient':'Generate Client','nav.settings':'Server Settings',
 'nav.g_devices':'Devices & Audit','nav.g_manage':'Admin & Tools','nav.collapse':'Collapse sidebar',
@@ -677,6 +699,7 @@ pub fn login_page() -> String {
 <label data-i18n="auth.password">密码</label><input id="p" type="password" autocomplete="current-password">
 <label data-i18n="auth.captcha">验证码</label><div class="cap"><input id="c" autocomplete="off" placeholder="输入图片中的字符" data-i18n-ph="auth.cap_img_ph"><button type="button" id="capbtn" class="capbtn" title="点击刷新验证码" data-i18n-title="auth.cap_refresh" aria-label="刷新验证码" data-i18n-aria="auth.cap_aria"><img id="cap" src="/api/captcha" alt="图片验证码" data-i18n-alt="auth.cap_alt"></button><span id="capq" class="capq" style="display:none"></span></div>
 <p class="muted"><button type="button" id="capmode" class="linkbtn">看不清？改用文字题</button></p>
+<div id="mfa-step" style="display:none"><label data-i18n="mfa.code">验证码</label><input id="mfa-code" autocomplete="one-time-code" inputmode="numeric" placeholder="6 位验证码或恢复码" data-i18n-ph="mfa.code_ph"></div>
 <button id="btn" style="width:100%" data-i18n="auth.signin">登录</button>
 <p class="muted"><span data-i18n="auth.no_account">没有账号？</span><a href="/console/register" data-i18n="auth.signup">注册</a><span data-i18n="auth.first_admin">（首个注册用户自动成为管理员）</span></p>
 </div></div>
@@ -691,14 +714,24 @@ document.getElementById('capbtn').onclick=refreshCap;
 function syncCapMode(){document.getElementById('c').placeholder=textMode?t('auth.cap_text_ph'):t('auth.cap_img_ph');document.getElementById('capbtn').style.display=textMode?'none':'';capq.style.display=textMode?'':'none';document.getElementById('capmode').textContent=textMode?t('auth.cap_to_img'):t('auth.cap_to_text');}
 window.__onLangChange=syncCapMode;
 document.getElementById('capmode').onclick=e=>{e.preventDefault();textMode=!textMode;document.getElementById('c').value='';syncCapMode();refreshCap();};
+let mfaPending='';
 document.getElementById('btn').onclick=async()=>{
   const btn=document.getElementById('btn'); if(btn.disabled)return; btn.disabled=true;
   try{
+    if(mfaPending){
+      const r=await fetch('/api/auth/mfa',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pending:mfaPending,code:document.getElementById('mfa-code').value})});
+      const j=await r.json();
+      if(j.ok){location.href='/console';}else{document.getElementById('err').textContent=j.error||t('auth.signin_fail');btn.disabled=false;}
+      return;
+    }
     const r=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u.value,password:p.value,captcha:c.value})});
     const j=await r.json();
-    if(j.ok){location.href='/console';}else{document.getElementById('err').textContent=j.error||t('auth.signin_fail');refreshCap();document.getElementById('c').value='';btn.disabled=false;}
+    if(j.ok){location.href='/console';}
+    else if(j.mfa_required){mfaPending=j.pending;document.getElementById('mfa-step').style.display='';document.getElementById('err').textContent='';document.getElementById('mfa-code').focus();btn.disabled=false;}
+    else{document.getElementById('err').textContent=j.error||t('auth.signin_fail');refreshCap();document.getElementById('c').value='';btn.disabled=false;}
   }catch(e){document.getElementById('err').textContent=t('auth.network_err');btn.disabled=false;}
 };
+document.getElementById('mfa-code').addEventListener('keydown',e=>{if(e.key==='Enter')btn.click();});
 u.addEventListener('keydown',e=>{if(e.key==='Enter')btn.click();});
 p.addEventListener('keydown',e=>{if(e.key==='Enter')btn.click();});
 c.addEventListener('keydown',e=>{if(e.key==='Enter')btn.click();});
@@ -800,6 +833,29 @@ applyI18n();syncCapMode();
 </script>"#,
     );
     page("登录 RustDesk", &body)
+}
+
+pub fn oidc_mfa_page(pending: &str, err: &str) -> String {
+    let pending = esc_html(pending);
+    let err_html = if err.is_empty() {
+        String::new()
+    } else {
+        format!("<div class=\"err\">{}</div>", esc_html(err))
+    };
+    page(
+        "登录 RustDesk",
+        &format!(
+            r#"<div class="center"><div class="langrow"><button type="button" class="langbtn ghost" data-lang="zh">中文</button><button type="button" class="langbtn ghost" data-lang="en">English</button></div><div class="card"><h1 data-i18n="auth.oidc_title">登录 RustDesk</h1>
+{err_html}
+<form method="post" action="/oidc/mfa">
+<input type="hidden" name="pending" value="{pending}">
+<label data-i18n="mfa.code">验证码</label><input name="code" autocomplete="one-time-code" inputmode="numeric" placeholder="6 位验证码或恢复码" data-i18n-ph="mfa.code_ph" required autofocus>
+<button style="width:100%" data-i18n="auth.signin">登录</button>
+</form>
+</div></div>
+<script>window.__pageTitleKey='auth.oidc_title';applyI18n();</script>"#
+        ),
+    )
 }
 
 pub fn oidc_success_page() -> String {
@@ -2378,7 +2434,7 @@ var qrcode = function() {
 <div class="topbar">
 <button class="ghost" id="menu-btn" aria-label="菜单"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2 4h12M2 8h12M2 12h12"/></svg></button>
 <img class="topbar-logo" src="/logo.png" alt="" aria-hidden="true"><span class="topbar-title" id="topbar-title">概览</span>
-<div class="search-wrap"><span class="search-ic" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="7" cy="7" r="4.6"/><path d="M10.6 10.6 14 14"/></svg></span><input type="search" id="top-search" data-i18n-ph="search.ph" data-i18n-aria="search.ph" placeholder="搜索设备 / 用户 / IP" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list"><div class="search-results" id="search-results" role="listbox" hidden></div></div><button type="button" class="ghost iconbtn" id="theme-btn"></button><button type="button" class="ghost iconbtn" id="lang-btn"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4"/><path d="M8 1.8c1.7 1.8 2.5 3.9 2.5 6.2s-.8 4.4-2.5 6.2c-1.7-1.8-2.5-3.9-2.5-6.2S6.3 3.6 8 1.8z"/></svg></button><div class="user-menu-wrap"><button type="button" class="user-chip" id="user-menu-btn" aria-haspopup="true" aria-expanded="false"><span id="who-av"></span><span id="who" class="muted"></span><svg class="caret" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg></button><div class="user-menu" id="user-menu" hidden><div class="um-head"><span id="um-av"></span><div><div class="um-name" id="um-name"></div><div class="um-sub" id="um-sub"></div></div></div><button type="button" id="avamenu"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="5.4" r="2.6"/><path d="M3 13.4c.6-2.6 2.6-4 5-4s4.4 1.4 5 4"/></svg><span data-i18n="av.title">修改头像</span></button><button type="button" id="pwdchg"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5.5" cy="8" r="3"/><path d="M8.5 8H14M11.5 8v2.5M14 8v1.8"/></svg><span data-i18n="pwd.title">修改密码</span></button><button type="button" id="logout" class="danger"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2.5H4.2A1.7 1.7 0 0 0 2.5 4.2v7.6A1.7 1.7 0 0 0 4.2 13.5H6"/><path d="M9.8 5.2 13 8l-3.2 2.8M12.8 8H6.5"/></svg><span data-i18n="app.logout">退出登录</span></button></div></div>
+<div class="search-wrap"><span class="search-ic" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="7" cy="7" r="4.6"/><path d="M10.6 10.6 14 14"/></svg></span><input type="search" id="top-search" data-i18n-ph="search.ph" data-i18n-aria="search.ph" placeholder="搜索设备 / 用户 / IP" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list"><div class="search-results" id="search-results" role="listbox" hidden></div></div><button type="button" class="ghost iconbtn" id="theme-btn"></button><button type="button" class="ghost iconbtn" id="lang-btn"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4"/><path d="M8 1.8c1.7 1.8 2.5 3.9 2.5 6.2s-.8 4.4-2.5 6.2c-1.7-1.8-2.5-3.9-2.5-6.2S6.3 3.6 8 1.8z"/></svg></button><div class="user-menu-wrap"><button type="button" class="user-chip" id="user-menu-btn" aria-haspopup="true" aria-expanded="false"><span id="who-av"></span><span id="who" class="muted"></span><svg class="caret" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg></button><div class="user-menu" id="user-menu" hidden><div class="um-head"><span id="um-av"></span><div><div class="um-name" id="um-name"></div><div class="um-sub" id="um-sub"></div></div></div><button type="button" id="avamenu"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="5.4" r="2.6"/><path d="M3 13.4c.6-2.6 2.6-4 5-4s4.4 1.4 5 4"/></svg><span data-i18n="av.title">修改头像</span></button><button type="button" id="pwdchg"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5.5" cy="8" r="3"/><path d="M8.5 8H14M11.5 8v2.5M14 8v1.8"/></svg><span data-i18n="pwd.title">修改密码</span></button><button type="button" id="mfachg"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8 13 4v4c0 3.2-2.1 5.2-5 6.2C5.1 13.2 3 11.2 3 8V4z"/><path d="m5.8 8 1.6 1.6 2.8-3"/></svg><span data-i18n="mfa.title">多因素认证</span></button><button type="button" id="logout" class="danger"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2.5H4.2A1.7 1.7 0 0 0 2.5 4.2v7.6A1.7 1.7 0 0 0 4.2 13.5H6"/><path d="M9.8 5.2 13 8l-3.2 2.8M12.8 8H6.5"/></svg><span data-i18n="app.logout">退出登录</span></button></div></div>
 </div>
 <div id="toast" role="status"></div>
 <dialog id="av-dialog" style="border:1px solid var(--border);border-radius:14px;background:var(--surface);color:var(--text);max-width:420px;width:92vw;padding:20px">
@@ -2416,6 +2472,22 @@ var qrcode = function() {
 <label data-i18n="pwd.new">新密码</label><input id="pwd-new" type="password" placeholder="新密码（至少 6 位）" data-i18n-ph="pwd.new_ph">
 <label data-i18n="pwd.confirm">确认新密码</label><input id="pwd-confirm" type="password" placeholder="再次输入新密码" data-i18n-ph="pwd.confirm_ph">
 <button id="pwd-submit" data-i18n="pwd.submit">确认修改</button> <button class="ghost" id="pwd-cancel" data-i18n="app.cancel">取消</button></div>
+<div class="card" id="mfa-card" style="display:none"><h2 data-i18n="mfa.title">多因素认证</h2>
+<div class="err" id="mfa-err"></div><div class="ok" id="mfa-ok"></div>
+<p class="muted" id="mfa-status"></p>
+<div id="mfa-setup" style="display:none"><p class="muted" data-i18n="mfa.scan">用验证器 App 扫码，或手动输入密钥</p>
+<canvas id="mfa-qr"></canvas>
+<label data-i18n="mfa.secret">密钥</label><div class="dl"><input readonly id="mfa-secret"><button class="ghost" id="mfa-copy" data-i18n="app.copy">复制</button></div>
+<label data-i18n="mfa.code">验证码</label><input id="mfa-enable-code" autocomplete="one-time-code" inputmode="numeric" placeholder="6 位验证码或恢复码" data-i18n-ph="mfa.code_ph">
+<button id="mfa-enable" data-i18n="mfa.verify_enable">验证并开启</button></div>
+<div id="mfa-manage" style="display:none">
+<label data-i18n="auth.password">密码</label><input id="mfa-pwd" type="password" autocomplete="current-password">
+<label data-i18n="mfa.code">验证码</label><input id="mfa-manage-code" autocomplete="one-time-code" placeholder="6 位验证码或恢复码" data-i18n-ph="mfa.code_ph">
+<button id="mfa-regen" data-i18n="mfa.regen">重新生成恢复码</button> <button class="danger" id="mfa-disable" data-i18n="mfa.disable">关闭</button></div>
+<div id="mfa-recovery" style="display:none"><p class="err" data-i18n="mfa.recovery_warn">恢复码只显示一次，请妥善保存。每个恢复码只能用一次。</p>
+<pre id="mfa-codes" style="font-family:monospace;background:var(--inset);border:1px solid var(--border);border-radius:6px;padding:10px"></pre>
+<button id="mfa-download" data-i18n="mfa.download">下载恢复码</button></div>
+<p><button class="ghost" id="mfa-close" data-i18n="app.cancel">取消</button></p></div>
 <section id="s-overview" class="active">
 <div class="row adminonly">
 <div class="card stat-card" id="stat-card-users" role="button" tabindex="0"><div class="stat-ic ic-green"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="5.2" r="2.7"/><path d="M2.9 13.6c.6-2.8 2.7-4.3 5.1-4.3s4.5 1.5 5.1 4.3"/></svg></div><div class="muted" data-i18n="ov.users">注册用户</div><div class="stat" id="stat-users">-</div></div>
@@ -2423,6 +2495,7 @@ var qrcode = function() {
 <div class="card stat-card" id="stat-card-peers" role="button" tabindex="0"><div class="stat-ic ic-orange"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="1.8" width="11" height="4.8" rx="1.2"/><rect x="2.5" y="9.4" width="11" height="4.8" rx="1.2"/><path d="M4.85 4.2h.1M4.85 11.8h.1"/></svg></div><div class="muted" data-i18n="ov.peers">已注册终端（hbbs）</div><div class="stat" id="stat-peers">-</div></div>
 </div>
 <div class="err" id="ov-err"></div>
+<div class="card adminonly"><h2 data-i18n="link.title">链路诊断</h2><div id="link-body" data-i18n="app.loading">加载中…</div></div>
 <div class="card"><h2 data-i18n="ov.about">说明</h2>
 <p class="muted" data-i18n="ov.about_text">客户端在「设置 → 网络」填入本服务器地址，或直接使用「生成客户端」里预绑定配置的安装包，即可配合账号登录使用。设备在客户端登录账号后会通过心跳自动绑定到所属用户。</p>
 </div>
@@ -2534,6 +2607,7 @@ var qrcode = function() {
 <p class="muted" data-i18n="set.allowrc_note">开启后控制端可改被控端密码与配置，仅限自有设备开启。</p>
 <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="set-mustlogin"> <span data-i18n="set.mustlogin">必须登录（所有客户端必须登录后才能连接）</span></label>
 <p class="muted" data-i18n="set.mustlogin_note">开启后未登录的客户端无法连接；纯 ID+Key 部署请勿开启。</p>
+<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="set-mfareq"> <span data-i18n="mfa.set_required">强制开启 MFA（所有用户须绑定验证器）</span></label>
 <h2 style="margin-top:20px" data-i18n="lset.title">登录锁定</h2>
 <label data-i18n="lset.strategy">锁定策略</label>
 <select id="set-lock-strategy"><option value="ip_first" data-i18n="lset.ip_first">优先锁 IP（公网来源计 IP，内网来源计账号）</option><option value="both" data-i18n="lset.both">IP 与账号都计</option></select>
@@ -2660,6 +2734,7 @@ async function init(){
   renderWhoAvatar();
   if(!ME.is_admin){document.querySelectorAll('.adminonly').forEach(e=>e.style.display='none');}
   loadOverview(); loadDevices();
+  if(ME.mfa_required&&!ME.mfa_enabled){$('mfa-card').style.display='';loadMfa();}
   window.addEventListener('hashchange',routeFromHash);
   routeFromHash();
 }
@@ -2856,6 +2931,51 @@ $('pwd-cancel').onclick=()=>{
   $('pwd-old').value='';$('pwd-new').value='';$('pwd-confirm').value='';
   $('pwd-err').textContent='';$('pwd-ok').textContent='';
   $('pwd-card').style.display='none';
+};
+let MFA_CODES=[];
+function mfaShowCodes(codes){MFA_CODES=codes;$('mfa-codes').textContent=codes.join('\n');$('mfa-recovery').style.display='';}
+async function loadMfa(){
+  const j=await api('/api/me/mfa'); if(!j.ok)return;
+  $('mfa-status').textContent=t('mfa.title')+': '+(j.enabled?t('mfa.on'):t('mfa.off'))+(j.enabled?' · '+t('mfa.left')+' '+j.recovery_left:'')+((j.required&&!j.enabled)?' · '+t('mfa.required'):'');
+  $('mfa-setup').style.display=j.enabled?'none':'';
+  $('mfa-manage').style.display=j.enabled?'':'none';
+  if(!j.enabled&&!$('mfa-secret').value){
+    const s=await api('/api/me/mfa/setup',{method:'POST'});
+    if(s.ok){$('mfa-secret').value=s.secret;drawQr('mfa-qr',s.uri);}
+  }
+}
+function drawQr(id,text){
+  const cv=$(id);if(!cv)return;let qr=null;
+  for(let tn=1;tn<=40&&!qr;tn++){try{const q=qrcode(tn,'M');q.addData(text);q.make();qr=q;}catch(e){}}
+  if(!qr)return;const n=qr.getModuleCount(),m=4,cell=4,size=(n+2*m)*cell;
+  cv.width=size;cv.height=size;const ctx=cv.getContext('2d');if(!ctx)return;
+  ctx.fillStyle='#ffffff';ctx.fillRect(0,0,size,size);ctx.fillStyle='#000000';
+  for(let r=0;r<n;r++)for(let c=0;c<n;c++)if(qr.isDark(r,c))ctx.fillRect((c+m)*cell,(r+m)*cell,cell,cell);
+}
+$('mfachg').onclick=async()=>{
+  const c=$('mfa-card');const show=c.style.display==='none';
+  c.style.display=show?'':'none';
+  if(show){$('mfa-err').textContent='';$('mfa-ok').textContent='';await loadMfa();c.scrollIntoView({behavior:'smooth'});}
+};
+$('mfa-close').onclick=()=>{$('mfa-card').style.display='none';};
+$('mfa-copy').onclick=e=>copyText($('mfa-secret').value,e.target);
+$('mfa-enable').onclick=async()=>{
+  $('mfa-err').textContent='';
+  const j=await api('/api/me/mfa/enable',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:$('mfa-enable-code').value})});
+  if(j.ok){$('mfa-ok').textContent=t('mfa.on');mfaShowCodes(j.recovery_codes);$('mfa-secret').value='';await loadMfa();}
+  else $('mfa-err').textContent=j.error||t('app.failed');
+};
+async function mfaManage(path){
+  $('mfa-err').textContent='';
+  const j=await api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:$('mfa-pwd').value,code:$('mfa-manage-code').value})});
+  if(j.ok){$('mfa-pwd').value='';$('mfa-manage-code').value='';if(j.recovery_codes)mfaShowCodes(j.recovery_codes);await loadMfa();}
+  else $('mfa-err').textContent=j.error||t('app.failed');
+}
+$('mfa-regen').onclick=()=>mfaManage('/api/me/mfa/recovery');
+$('mfa-disable').onclick=()=>mfaManage('/api/me/mfa/disable');
+$('mfa-download').onclick=()=>{
+  const blob=new Blob([MFA_CODES.join('\n')+'\n'],{type:'text/plain'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='recovery-codes.txt';a.click();URL.revokeObjectURL(a.href);
 };
 
 // ---- small top toast (brief hints, no modal popups) ----
@@ -3111,7 +3231,7 @@ $('av-file').onchange=()=>{
 
 // ---- log management ----
 let LOG_PAGE=1;
-const OP_ACTIONS=['login_ok','login_fail','logout','change_password','reset_password','create_user','delete_user','settings_save','gen_client','delete_gen_client','delete_token','delete_relay','unlock','oplog_clear','device_bind','device_unbind'];
+const OP_ACTIONS=['login_ok','login_fail','logout','change_password','reset_password','create_user','delete_user','settings_save','gen_client','delete_gen_client','delete_token','delete_relay','unlock','oplog_clear','device_bind','device_unbind','mfa_enable','mfa_disable','mfa_recovery','mfa_reset'];
 (function(){
   const sel=$('log-action');
   OP_ACTIONS.forEach(a=>{const o=document.createElement('option');o.value=a;o.textContent='';o.dataset.i18n='log.act.'+a;sel.appendChild(o);});
@@ -3196,6 +3316,19 @@ async function loadOverview(){
   if(!j.ok){ $('ov-err').textContent=t('ov.load_fail2')+(j.error||t('app.unknown_err')); return; }
   $('ov-err').textContent='';
   $('stat-users').textContent=j.users; $('stat-peers').textContent=j.peers; if(DEV_CACHE)renderDevStat(); else $('stat-devices').textContent=j.devices;
+  loadLinkCheck();
+}
+async function loadLinkCheck(){
+  let j; try{ j=await api('/api/admin/link-check'); }catch(e){ return; }
+  if(!j.ok)return;
+  const lines=[];
+  lines.push(j.relays?t('link.relays').replace('{o}',j.relays_online).replace('{t}',j.relays):t('link.no_relay'));
+  if(j.hbbr_down)lines.push(t('link.hbbr_down').replace('{n}',j.hbbr_down));
+  lines.push(j.rotation?t('link.rotation').replace('{n}',j.rotation):t('link.rotation_empty'));
+  lines.push(t('link.devices').replace('{o}',j.devices_online).replace('{t}',j.devices));
+  lines.push(t('link.relayed').replace('{n}',j.relayed_devices));
+  if(j.devices>0&&j.relayed_devices*2>j.devices)lines.push(t('link.all_relayed'));
+  $('link-body').innerHTML=lines.map(l=>'<p class="muted" style="margin:4px 0">'+esc(l)+'</p>').join('');
 }
 async function loadDevices(){
   let j; try{ j=await api('/api/devices'); }catch(e){ if(e.message!=='unauth')loadFail($('dev-list'),'loadDevices'); return; }
@@ -3377,7 +3510,8 @@ $('relay-gen').onclick=async()=>{
     if(j.ok){
       $('relay-err').textContent='';
       const cmd='relay-agent register --link '+j.link;
-      $('relay-new').innerHTML='<p class="ok">'+t('relay.link_once')+'</p><div class="dl" style="margin-top:6px"><input readonly value="'+esc(j.link)+'"><button class="ghost" onclick="copyText(this.closest(\'.dl\').querySelector(\'input\').value,this)">'+t('app.copy')+'</button></div><p class="muted">'+t('relay.link_expires')+fmtTime(j.expires_at)+'</p><p class="muted">'+t('relay.cmd_label')+'</p><div class="dl"><input readonly value="'+esc(cmd)+'"><button class="ghost" onclick="copyText(this.closest(\'.dl\').querySelector(\'input\').value,this)">'+t('app.copy')+'</button></div>';
+      $('relay-new').innerHTML='<p class="ok">'+t('relay.link_once')+'</p><div class="dl" style="margin-top:6px"><input readonly value="'+esc(j.link)+'"><button class="ghost" onclick="copyText(this.closest(\'.dl\').querySelector(\'input\').value,this)">'+t('app.copy')+'</button></div><p class="muted">'+t('relay.link_expires')+fmtTime(j.expires_at)+'</p><p class="muted">'+t('relay.cmd_label')+'</p><div class="dl"><input readonly value="'+esc(cmd)+'"><button class="ghost" onclick="copyText(this.closest(\'.dl\').querySelector(\'input\').value,this)">'+t('app.copy')+'</button></div><p><button class="ghost" id="relay-ai-copy">'+t('relay.ai_prompt')+'</button></p>';
+      $('relay-ai-copy').onclick=e=>copyText(t('relay.ai_text').replace('{cmd}',cmd),e.target);
       loadRelayLinks();
     }else{$('relay-err').textContent=j.error||t('relay.gen_fail');}
   }catch(e){ if(e.message!=='unauth')$('relay-err').textContent=t('app.network_err'); }
@@ -3462,10 +3596,12 @@ async function loadUsers(){
     <td><button class="ghost" onclick="uact(USERS[${i}].username,'${u.disabled?'enable':'disable'}')">${u.disabled?t('usr.enable'):t('usr.disable')}</button>
     <button class="ghost" onclick="uact(USERS[${i}].username,'${u.is_admin?'unadmin':'admin'}')">${u.is_admin?t('usr.unadmin'):t('usr.make_admin')}</button>
     <button class="ghost" onclick="upwd(USERS[${i}].username)">${t('usr.reset_pwd')}</button>
+    ${u.mfa_enabled?`<button class="ghost" onclick="uact(USERS[${i}].username,'mfa_reset')">${t('mfa.reset')}</button>`:''}
     <button class="danger" onclick="uact(USERS[${i}].username,'delete')">${t('app.delete')}</button></td></tr>`).join('')+TABLE_CLOSE;
 }
 async function uact(name,act){
   if(act==='delete'&&!(await openConfirm(t('usr.delete_confirm').replace('{n}',name),t('app.delete'),true)))return;
+  if(act==='mfa_reset'&&!(await openConfirm(t('mfa.reset_confirm').replace('{n}',name),t('mfa.reset'),true)))return;
   if(act==='disable'&&!(await openConfirm(t('usr.disable_confirm').replace('{n}',name),t('usr.disable'),true)))return;
   if(act==='admin'&&!(await openConfirm(t('usr.admin_confirm').replace('{n}',name),t('usr.make_admin'),true)))return;
   if(act==='unadmin'&&!(await openConfirm(t('usr.unadmin_confirm').replace('{n}',name),t('usr.unadmin'),true)))return;
@@ -3595,6 +3731,7 @@ async function loadSettings(){
   $('set-allowreg').checked=j.settings.allow_register!==false;
   $('set-allowrc').checked=!!j.settings.allow_remote_config;
   $('set-mustlogin').checked=!!j.settings.must_login;
+  $('set-mfareq').checked=!!j.settings.mfa_required;
   $('set-lock-strategy').value=j.settings.lock_strategy||'ip_first';
   $('set-lock-ip-en').checked=j.settings.lock_ip_enabled!==false;
   $('set-lock-acct-en').checked=j.settings.lock_account_enabled!==false;
@@ -3615,7 +3752,7 @@ async function saveSettings(){
   $('set-ok').textContent=''; $('set-err').textContent='';
   try{
     const numOrUndef=(id)=>{const v=$(id).value.trim();if(v==='')return undefined;const n=parseInt(v,10);return isNaN(n)?undefined:n;};
-    const j=await api('/api/admin/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({public_host:$('set-host').value,api_url_override:$('set-api').value,github_mirror:$('set-mirror').value,hide_server_settings:$('set-hide').checked,allow_register:$('set-allowreg').checked,allow_remote_config:$('set-allowrc').checked,must_login:$('set-mustlogin').checked,lock_strategy:$('set-lock-strategy').value,lock_ip_enabled:$('set-lock-ip-en').checked,lock_account_enabled:$('set-lock-acct-en').checked,lock_ip_max:numOrUndef('set-lock-ip-max'),lock_account_max:numOrUndef('set-lock-acct-max'),lock_window_secs:numOrUndef('set-lock-window'),lock_ip_secs:numOrUndef('set-lock-ip-secs'),lock_account_secs:numOrUndef('set-lock-acct-secs'),op_log_retention_days:numOrUndef('set-oplog-ret')})});
+    const j=await api('/api/admin/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({public_host:$('set-host').value,api_url_override:$('set-api').value,github_mirror:$('set-mirror').value,hide_server_settings:$('set-hide').checked,allow_register:$('set-allowreg').checked,allow_remote_config:$('set-allowrc').checked,must_login:$('set-mustlogin').checked,mfa_required:$('set-mfareq').checked,lock_strategy:$('set-lock-strategy').value,lock_ip_enabled:$('set-lock-ip-en').checked,lock_account_enabled:$('set-lock-acct-en').checked,lock_ip_max:numOrUndef('set-lock-ip-max'),lock_account_max:numOrUndef('set-lock-acct-max'),lock_window_secs:numOrUndef('set-lock-window'),lock_ip_secs:numOrUndef('set-lock-ip-secs'),lock_account_secs:numOrUndef('set-lock-acct-secs'),op_log_retention_days:numOrUndef('set-oplog-ret')})});
     if(j.ok){$('set-ok').textContent=t('set.saved');clearSettingsDirty();}else{$('set-err').textContent=j.error||t('app.failed');}
   }catch(e){ if(e.message!=='unauth')$('set-err').textContent=t('app.network_err'); }
   btn.disabled=false; if(btnTop)btnTop.disabled=false;

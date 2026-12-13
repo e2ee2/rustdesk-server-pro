@@ -92,7 +92,7 @@ pub struct TplJob {
 /// NOTE: this deliberately does NOT live in version.rs — build.rs
 /// regenerates that file on every build (see hbb_common::gen_version)
 /// and would wipe a hand-written constant.
-const PRO_VERSION: &str = "50";
+const PRO_VERSION: &str = "51";
 
 /// Full installed version: the preview build's complete number (e.g.
 /// "45.1") when baked in at build time via PRO_FULL_VERSION (see
@@ -754,6 +754,29 @@ async fn init_db(path: &str) -> Result<SqlitePool, String> {
             }
         }
     }
+    // MFA (TOTP): per-user secret (encrypted), pending setup secret,
+    // last accepted time step (anti-replay); one-time recovery codes
+    // hashed; short-lived pending tokens between password and code
+    // steps. Same duplicate-column tolerance as above.
+    for s in [
+        "alter table users add column totp_enabled integer not null default 0",
+        "alter table users add column totp_secret_enc text not null default ''",
+        "alter table users add column totp_pending_enc text not null default ''",
+        "alter table users add column totp_last_step integer not null default 0",
+    ] {
+        if let Err(e) = sqlx::query(s).execute(&pool).await {
+            let msg = e.to_string();
+            if !msg.contains("duplicate column name") {
+                return Err(msg);
+            }
+        }
+    }
+    for s in [
+        "create table if not exists mfa_recovery(username text not null, code_hash text not null, used_at integer not null default 0)",
+        "create table if not exists mfa_pending(token_hash text primary key, username text not null, kind text not null, oidc_code text not null default '', expires_at integer not null)",
+    ] {
+        sqlx::query(s).execute(&pool).await.map_err(|e| e.to_string())?;
+    }
     Ok(pool)
 }
 
@@ -1201,6 +1224,18 @@ async fn oidc_login_post(
     }
     match verify_user(&st.pool, &f.username, &f.password).await {
         Ok(Some(_)) => {
+            if mfa_row(&st, &f.username).await.enabled {
+                let pending = mfa_new_pending(&st, &f.username, "oidc", &f.code).await;
+                return Html(api_pages::oidc_mfa_page(&pending, "")).into_response();
+            }
+            if mfa_required(&st).await {
+                return Html(api_pages::oidc_login_page(
+                    &f.code,
+                    "管理员已强制开启 MFA，请先登录控制台绑定验证器",
+                    &device_id,
+                ))
+                .into_response();
+            }
             guard_success(&st, &f.username);
             auth_log("login-ok", "oidc", &f.username, &ip, "");
             log_op(&st, &f.username, &ip, "login_ok", "oidc").await;
@@ -1303,6 +1338,14 @@ async fn password_login(
     }
     match verify_user(&st.pool, &username, &password).await {
         Ok(Some(user)) => {
+            // The client password login has no second-step protocol:
+            // MFA accounts sign in through the OIDC browser login.
+            if mfa_row(&st, &username).await.enabled {
+                auth_log("login-fail", "client", &username, &ip, "reason=mfa-oidc-only");
+                return client_err(
+                    "MFA is enabled for this account. Sign in with the OIDC option instead.",
+                );
+            }
             guard_success(&st, &username);
             auth_log("login-ok", "client", &username, &ip, "");
             log_op(&st, &username, &ip, "login_ok", "client").await;
@@ -2330,6 +2373,524 @@ async fn verify_captcha(
     Ok(())
 }
 
+
+// ------------------------------ MFA (TOTP) ------------------------------
+// Optional per-user TOTP second factor. Console and OIDC browser
+// logins add a code step after the password; the official client's
+// password login has no second-step protocol, so MFA accounts are
+// refused there and must use the OIDC browser login. Recovery codes
+// are one-time, hashed at rest, shown once. The TOTP secret is
+// AES-256-GCM encrypted with a key derived from the server private
+// key file (fallback: a random key kept in settings, for installs
+// without the key file yet).
+
+const MFA_PENDING_TTL: i64 = 300;
+
+fn base32_encode(data: &[u8]) -> String {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let mut out = String::new();
+    for chunk in data.chunks(5) {
+        let mut buf = [0u8; 5];
+        buf[..chunk.len()].copy_from_slice(chunk);
+        let n = u64::from_be_bytes([0, 0, 0, buf[0], buf[1], buf[2], buf[3], buf[4]]);
+        let chars = (chunk.len() * 8).div_ceil(5);
+        for i in 0..chars {
+            out.push(A[((n >> (35 - 5 * i)) & 31) as usize] as char);
+        }
+    }
+    out
+}
+
+fn totp_code(secret: &[u8], step: i64) -> String {
+    type HmacSha1 = Hmac<sha1::Sha1>;
+    let mut mac = match <HmacSha1 as Mac>::new_from_slice(secret) {
+        Ok(m) => m,
+        Err(_) => return String::new(),
+    };
+    mac.update(&step.to_be_bytes());
+    let h = mac.finalize().into_bytes();
+    let off = (h[19] & 0x0f) as usize;
+    let v = ((h[off] as u32 & 0x7f) << 24)
+        | ((h[off + 1] as u32) << 16)
+        | ((h[off + 2] as u32) << 8)
+        | (h[off + 3] as u32);
+    format!("{:06}", v % 1_000_000)
+}
+
+/// Matched time step for `code` within ±1 step, or None.
+fn totp_match(secret: &[u8], code: &str, at: i64) -> Option<i64> {
+    let code = code.trim();
+    if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let step = at / 30;
+    for d in [-1i64, 0, 1] {
+        if totp_code(secret, step + d) == code {
+            return Some(step + d);
+        }
+    }
+    None
+}
+
+async fn mfa_key(st: &ApiState) -> [u8; 32] {
+    let material = match tokio::fs::read("id_ed25519").await {
+        Ok(b) if !b.is_empty() => b,
+        _ => {
+            let mut k = get_setting(&st.pool, "mfa_key").await;
+            if k.is_empty() {
+                k = rand_hex(32);
+                let _ = set_setting(&st.pool, "mfa_key", &k).await;
+            }
+            k.into_bytes()
+        }
+    };
+    let mut data = b"rustdesk-server-pro/mfa/v1".to_vec();
+    data.extend_from_slice(&material);
+    sodiumoxide::crypto::hash::sha256::hash(&data).0
+}
+
+fn mfa_encrypt(key: &[u8; 32], plain: &[u8]) -> String {
+    let cipher = match Aes256Gcm::new_from_slice(key) {
+        Ok(c) => c,
+        Err(_) => return String::new(),
+    };
+    let nonce_bytes = sodiumoxide::randombytes::randombytes(12);
+    let mut nonce = [0u8; 12];
+    nonce.copy_from_slice(&nonce_bytes);
+    match cipher.encrypt(Nonce::from_slice(&nonce), plain) {
+        Ok(ct) => {
+            let mut raw = nonce.to_vec();
+            raw.extend_from_slice(&ct);
+            base64::encode_config(&raw, base64::STANDARD)
+        }
+        Err(_) => String::new(),
+    }
+}
+
+fn mfa_decrypt(key: &[u8; 32], enc: &str) -> Option<Vec<u8>> {
+    let raw = base64::decode_config(enc, base64::STANDARD).ok()?;
+    if raw.len() < 13 {
+        return None;
+    }
+    let cipher = Aes256Gcm::new_from_slice(key).ok()?;
+    cipher
+        .decrypt(Nonce::from_slice(&raw[..12]), &raw[12..])
+        .ok()
+}
+
+struct MfaRow {
+    enabled: bool,
+    secret_enc: String,
+    pending_enc: String,
+    last_step: i64,
+}
+
+async fn mfa_row(st: &ApiState, username: &str) -> MfaRow {
+    let row = sqlx::query(
+        "select totp_enabled, totp_secret_enc, totp_pending_enc, totp_last_step from users where username=?",
+    )
+    .bind(username)
+    .fetch_optional(&st.pool)
+    .await;
+    match row {
+        Ok(Some(r)) => MfaRow {
+            enabled: r.try_get::<i64, _>("totp_enabled").unwrap_or(0) != 0,
+            secret_enc: r.try_get("totp_secret_enc").unwrap_or_default(),
+            pending_enc: r.try_get("totp_pending_enc").unwrap_or_default(),
+            last_step: r.try_get("totp_last_step").unwrap_or(0),
+        },
+        _ => MfaRow {
+            enabled: false,
+            secret_enc: String::new(),
+            pending_enc: String::new(),
+            last_step: 0,
+        },
+    }
+}
+
+async fn mfa_required(st: &ApiState) -> bool {
+    get_setting(&st.pool, "mfa_required").await == "1"
+}
+
+fn recovery_norm(code: &str) -> String {
+    code.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_uppercase()
+}
+
+/// Verify a TOTP code (anti-replay via last used step) or a one-time
+/// recovery code. Consumes whichever matched.
+async fn mfa_verify(st: &ApiState, username: &str, code: &str) -> bool {
+    let row = mfa_row(st, username).await;
+    if !row.enabled {
+        return false;
+    }
+    let key = mfa_key(st).await;
+    if let Some(secret) = mfa_decrypt(&key, &row.secret_enc) {
+        if let Some(step) = totp_match(&secret, code, now()) {
+            if step <= row.last_step {
+                return false;
+            }
+            let r = sqlx::query(
+                "update users set totp_last_step=? where username=? and totp_last_step<?",
+            )
+            .bind(step)
+            .bind(username)
+            .bind(step)
+            .execute(&st.pool)
+            .await;
+            return matches!(r, Ok(res) if res.rows_affected() > 0);
+        }
+    }
+    let norm = recovery_norm(code);
+    if norm.len() < 8 {
+        return false;
+    }
+    let hash = sha256_hex(format!("{username}:{norm}").as_bytes());
+    let r = sqlx::query(
+        "update mfa_recovery set used_at=? where username=? and code_hash=? and used_at=0",
+    )
+    .bind(now())
+    .bind(username)
+    .bind(&hash)
+    .execute(&st.pool)
+    .await;
+    matches!(r, Ok(res) if res.rows_affected() > 0)
+}
+
+async fn mfa_gen_recovery(st: &ApiState, username: &str) -> Vec<String> {
+    let _ = sqlx::query("delete from mfa_recovery where username=?")
+        .bind(username)
+        .execute(&st.pool)
+        .await;
+    let mut codes = Vec::new();
+    for _ in 0..10 {
+        let raw = rand_hex(5).to_uppercase();
+        let code = format!("{}-{}", &raw[..5], &raw[5..]);
+        let hash = sha256_hex(format!("{username}:{}", recovery_norm(&code)).as_bytes());
+        let _ = sqlx::query(
+            "insert into mfa_recovery(username, code_hash, used_at) values(?, ?, 0)",
+        )
+        .bind(username)
+        .bind(&hash)
+        .execute(&st.pool)
+        .await;
+        codes.push(code);
+    }
+    codes
+}
+
+async fn mfa_clear(st: &ApiState, username: &str) {
+    let _ = sqlx::query(
+        "update users set totp_enabled=0, totp_secret_enc='', totp_pending_enc='', totp_last_step=0 where username=?",
+    )
+    .bind(username)
+    .execute(&st.pool)
+    .await;
+    let _ = sqlx::query("delete from mfa_recovery where username=?")
+        .bind(username)
+        .execute(&st.pool)
+        .await;
+    let _ = sqlx::query("delete from mfa_pending where username=?")
+        .bind(username)
+        .execute(&st.pool)
+        .await;
+}
+
+/// Short-lived one-time token bridging password step and code step.
+/// Only its hash is stored.
+async fn mfa_new_pending(st: &ApiState, username: &str, kind: &str, oidc_code: &str) -> String {
+    let token = rand_hex(32);
+    let _ = sqlx::query("delete from mfa_pending where expires_at<?")
+        .bind(now())
+        .execute(&st.pool)
+        .await;
+    let _ = sqlx::query(
+        "insert into mfa_pending(token_hash, username, kind, oidc_code, expires_at) values(?, ?, ?, ?, ?)",
+    )
+    .bind(sha256_hex(token.as_bytes()))
+    .bind(username)
+    .bind(kind)
+    .bind(oidc_code)
+    .bind(now() + MFA_PENDING_TTL)
+    .execute(&st.pool)
+    .await;
+    token
+}
+
+async fn mfa_take_pending(st: &ApiState, token: &str) -> Option<(String, String, String)> {
+    let row = sqlx::query(
+        "select username, kind, oidc_code, expires_at from mfa_pending where token_hash=?",
+    )
+    .bind(sha256_hex(token.as_bytes()))
+    .fetch_optional(&st.pool)
+    .await
+    .ok()??;
+    let expires: i64 = row.try_get("expires_at").ok()?;
+    if expires < now() {
+        return None;
+    }
+    Some((
+        row.try_get("username").ok()?,
+        row.try_get("kind").ok()?,
+        row.try_get("oidc_code").ok()?,
+    ))
+}
+
+async fn mfa_drop_pending(st: &ApiState, token: &str) {
+    let _ = sqlx::query("delete from mfa_pending where token_hash=?")
+        .bind(sha256_hex(token.as_bytes()))
+        .execute(&st.pool)
+        .await;
+}
+
+async fn me_mfa(Extension(st): Extension<Arc<ApiState>>, headers: HeaderMap) -> Response {
+    let u = match resolve_user(&st, &headers).await {
+        Some(u) => u,
+        None => return unauthorized(),
+    };
+    let row = mfa_row(&st, &u.username).await;
+    let left: i64 = sqlx::query(
+        "select count(*) as c from mfa_recovery where username=? and used_at=0",
+    )
+    .bind(&u.username)
+    .fetch_one(&st.pool)
+    .await
+    .ok()
+    .and_then(|r| r.try_get("c").ok())
+    .unwrap_or(0);
+    jresp(
+        StatusCode::OK,
+        json!({ "ok": true, "enabled": row.enabled, "required": mfa_required(&st).await, "recovery_left": left }),
+    )
+}
+
+async fn me_mfa_setup(Extension(st): Extension<Arc<ApiState>>, headers: HeaderMap) -> Response {
+    let u = match resolve_user(&st, &headers).await {
+        Some(u) => u,
+        None => return unauthorized(),
+    };
+    if mfa_row(&st, &u.username).await.enabled {
+        return err_resp(StatusCode::BAD_REQUEST, "MFA 已开启");
+    }
+    let secret = sodiumoxide::randombytes::randombytes(20);
+    let key = mfa_key(&st).await;
+    let enc = mfa_encrypt(&key, &secret);
+    if enc.is_empty() {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "密钥生成失败");
+    }
+    let _ = sqlx::query("update users set totp_pending_enc=? where username=?")
+        .bind(&enc)
+        .bind(&u.username)
+        .execute(&st.pool)
+        .await;
+    let b32 = base32_encode(&secret);
+    let uri = format!(
+        "otpauth://totp/RustDesk:{}?secret={}&issuer=RustDesk&digits=6&period=30",
+        u.username, b32
+    );
+    jresp(
+        StatusCode::OK,
+        json!({ "ok": true, "secret": b32, "uri": uri }),
+    )
+}
+
+async fn me_mfa_enable(
+    Extension(st): Extension<Arc<ApiState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    let u = match resolve_user(&st, &headers).await {
+        Some(u) => u,
+        None => return unauthorized(),
+    };
+    let v = parse_body(&body);
+    let code = sfield(&v, "code");
+    let row = mfa_row(&st, &u.username).await;
+    if row.enabled || row.pending_enc.is_empty() {
+        return err_resp(StatusCode::BAD_REQUEST, "请先生成密钥");
+    }
+    let key = mfa_key(&st).await;
+    let secret = match mfa_decrypt(&key, &row.pending_enc) {
+        Some(s) => s,
+        None => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "密钥无效，请重新生成"),
+    };
+    let step = match totp_match(&secret, &code, now()) {
+        Some(s) => s,
+        None => {
+            guard_fail(&st, &u.username, &addr.ip().to_string(), "web").await;
+            return err_resp(StatusCode::BAD_REQUEST, "验证码不正确");
+        }
+    };
+    let _ = sqlx::query(
+        "update users set totp_enabled=1, totp_secret_enc=totp_pending_enc, totp_pending_enc='', totp_last_step=? where username=?",
+    )
+    .bind(step)
+    .bind(&u.username)
+    .execute(&st.pool)
+    .await;
+    let codes = mfa_gen_recovery(&st, &u.username).await;
+    log_op(&st, &u.username, &addr.ip().to_string(), "mfa_enable", "").await;
+    jresp(
+        StatusCode::OK,
+        json!({ "ok": true, "recovery_codes": codes }),
+    )
+}
+
+/// Password + code proof shared by disable / regenerate.
+async fn mfa_prove(st: &ApiState, username: &str, v: &Value, ip: &str) -> Result<(), Response> {
+    match verify_user(&st.pool, username, &sfield(v, "password")).await {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            guard_fail(st, username, ip, "web").await;
+            return Err(err_resp(StatusCode::BAD_REQUEST, "密码不正确"));
+        }
+        Err(e) => return Err(err_resp(StatusCode::FORBIDDEN, &e)),
+    }
+    if !mfa_verify(st, username, &sfield(v, "code")).await {
+        guard_fail(st, username, ip, "web").await;
+        return Err(err_resp(StatusCode::BAD_REQUEST, "验证码不正确"));
+    }
+    Ok(())
+}
+
+async fn me_mfa_disable(
+    Extension(st): Extension<Arc<ApiState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    let u = match resolve_user(&st, &headers).await {
+        Some(u) => u,
+        None => return unauthorized(),
+    };
+    if mfa_required(&st).await {
+        return err_resp(StatusCode::FORBIDDEN, "管理员已强制开启 MFA，不能关闭");
+    }
+    let v = parse_body(&body);
+    if let Err(r) = mfa_prove(&st, &u.username, &v, &addr.ip().to_string()).await {
+        return r;
+    }
+    mfa_clear(&st, &u.username).await;
+    log_op(&st, &u.username, &addr.ip().to_string(), "mfa_disable", "").await;
+    jresp(StatusCode::OK, json!({ "ok": true }))
+}
+
+async fn me_mfa_recovery(
+    Extension(st): Extension<Arc<ApiState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    let u = match resolve_user(&st, &headers).await {
+        Some(u) => u,
+        None => return unauthorized(),
+    };
+    let v = parse_body(&body);
+    if let Err(r) = mfa_prove(&st, &u.username, &v, &addr.ip().to_string()).await {
+        return r;
+    }
+    let codes = mfa_gen_recovery(&st, &u.username).await;
+    log_op(&st, &u.username, &addr.ip().to_string(), "mfa_recovery", "").await;
+    jresp(
+        StatusCode::OK,
+        json!({ "ok": true, "recovery_codes": codes }),
+    )
+}
+
+/// Console login second step.
+async fn web_mfa_login(
+    Extension(st): Extension<Arc<ApiState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    body: String,
+) -> Response {
+    let v = parse_body(&body);
+    let pending = sfield(&v, "pending");
+    let code = sfield(&v, "code");
+    let ip = addr.ip().to_string();
+    let (username, _kind, _) = match mfa_take_pending(&st, &pending).await {
+        Some(p) if p.1 == "web" => p,
+        _ => return err_resp(StatusCode::BAD_REQUEST, "登录已超时，请重新登录"),
+    };
+    let remain = guard_locked(&st, &username, &ip).await;
+    if remain > 0 {
+        return err_resp(
+            StatusCode::TOO_MANY_REQUESTS,
+            &format!("登录尝试过于频繁，已临时锁定，请约 {} 分钟后再试", (remain + 59) / 60),
+        );
+    }
+    if load_user(&st.pool, &username).await.is_none() {
+        mfa_drop_pending(&st, &pending).await;
+        return err_resp(StatusCode::FORBIDDEN, "账号已被禁用");
+    }
+    if !mfa_verify(&st, &username, &code).await {
+        guard_fail(&st, &username, &ip, "web").await;
+        auth_log("login-fail", "web", &username, &ip, "reason=mfa");
+        log_op(&st, &username, &ip, "login_fail", "web mfa").await;
+        return err_resp(StatusCode::UNAUTHORIZED, "验证码不正确");
+    }
+    mfa_drop_pending(&st, &pending).await;
+    guard_success(&st, &username);
+    auth_log("login-ok", "web", &username, &ip, "mfa=1");
+    log_op(&st, &username, &ip, "login_ok", "web").await;
+    match new_web_session(&st, &username).await {
+        Ok(token) => session_response(&token, json!({ "ok": true })),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+    .into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct OidcMfaForm {
+    pending: String,
+    code: String,
+}
+
+async fn oidc_mfa_post(
+    Extension(st): Extension<Arc<ApiState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Form(f): Form<OidcMfaForm>,
+) -> Response {
+    let ip = addr.ip().to_string();
+    let (username, kind, oidc_code) = match mfa_take_pending(&st, &f.pending).await {
+        Some(p) => p,
+        None => {
+            return Html(api_pages::oidc_login_page(
+                "",
+                "登录链接已失效，请回客户端重试",
+                "",
+            ))
+            .into_response()
+        }
+    };
+    if kind != "oidc" {
+        return Html(api_pages::oidc_login_page("", "登录链接已失效，请回客户端重试", ""))
+            .into_response();
+    }
+    if guard_locked(&st, &username, &ip).await > 0 {
+        return Html(api_pages::oidc_mfa_page(&f.pending, "登录尝试过于频繁，已临时锁定，请稍后再试"))
+            .into_response();
+    }
+    if !mfa_verify(&st, &username, &f.code).await {
+        guard_fail(&st, &username, &ip, "oidc").await;
+        auth_log("login-fail", "oidc", &username, &ip, "reason=mfa");
+        log_op(&st, &username, &ip, "login_fail", "oidc mfa").await;
+        return Html(api_pages::oidc_mfa_page(&f.pending, "验证码不正确")).into_response();
+    }
+    mfa_drop_pending(&st, &f.pending).await;
+    guard_success(&st, &username);
+    auth_log("login-ok", "oidc", &username, &ip, "mfa=1");
+    log_op(&st, &username, &ip, "login_ok", "oidc").await;
+    let _ = sqlx::query("update oidc_codes set username=? where code=?")
+        .bind(&username)
+        .bind(&oidc_code)
+        .execute(&st.pool)
+        .await;
+    Html(api_pages::oidc_success_page()).into_response()
+}
+
 // ------------------------------ web auth ------------------------------
 
 #[derive(serde::Deserialize)]
@@ -2425,6 +2986,13 @@ async fn web_login(
     }
     match verify_user(&st.pool, &username, &password).await {
         Ok(Some(_)) => {
+            if mfa_row(&st, &username).await.enabled {
+                let pending = mfa_new_pending(&st, &username, "web", "").await;
+                return jresp(
+                    StatusCode::OK,
+                    json!({ "ok": false, "mfa_required": true, "pending": pending }),
+                );
+            }
             guard_success(&st, &username);
             auth_log("login-ok", "web", &username, &ip, "");
             log_op(&st, &username, &ip, "login_ok", "web").await;
@@ -2487,7 +3055,7 @@ async fn me(Extension(st): Extension<Arc<ApiState>>, headers: HeaderMap) -> Resp
             let avatar = stored_avatar(&st, &u.username).await;
             jresp(
                 StatusCode::OK,
-                json!({ "ok": true, "username": u.username, "is_admin": u.is_admin, "avatar": avatar }),
+                json!({ "ok": true, "username": u.username, "is_admin": u.is_admin, "avatar": avatar, "mfa_enabled": mfa_row(&st, &u.username).await.enabled, "mfa_required": mfa_required(&st).await }),
             )
         }
         None => err_resp(StatusCode::UNAUTHORIZED, "未登录"),
@@ -2679,6 +3247,70 @@ async fn overview(Extension(st): Extension<Arc<ApiState>>, headers: HeaderMap) -
     )
 }
 
+/// Plain-language link diagnosis for the overview card: relay node
+/// health, rotation size, device online ratio, and how many devices
+/// last connected through a relay. Numbers only; the console turns
+/// them into verdict lines.
+async fn link_check(Extension(st): Extension<Arc<ApiState>>, headers: HeaderMap) -> Response {
+    let u = match resolve_user(&st, &headers).await {
+        Some(u) => u,
+        None => return unauthorized(),
+    };
+    if !u.is_admin {
+        return forbidden();
+    }
+    let count = |q: &'static str| {
+        let pool = st.pool.clone();
+        async move {
+            sqlx::query(q)
+                .fetch_one(&pool)
+                .await
+                .ok()
+                .and_then(|r| r.try_get::<i64, _>("c").ok())
+                .unwrap_or(0)
+        }
+    };
+    let relays = count("select count(*) as c from relay_nodes").await;
+    let relays_online = sqlx::query(
+        "select count(*) as c from relay_nodes where last_heartbeat > ?",
+    )
+    .bind(now() - 90)
+    .fetch_one(&st.pool)
+    .await
+    .ok()
+    .and_then(|r| r.try_get::<i64, _>("c").ok())
+    .unwrap_or(0);
+    let hbbr_down = sqlx::query(
+        "select count(*) as c from relay_nodes where last_heartbeat > ? and hbbr_running=0",
+    )
+    .bind(now() - 90)
+    .fetch_one(&st.pool)
+    .await
+    .ok()
+    .and_then(|r| r.try_get::<i64, _>("c").ok())
+    .unwrap_or(0);
+    let rotation = crate::common::get_arg("relay-servers")
+        .split(',')
+        .filter(|e| !e.trim().is_empty())
+        .count() as i64;
+    let devices = count("select count(*) as c from devices").await;
+    let devices_online = sqlx::query("select count(*) as c from devices where last_seen > ?")
+        .bind(now() - 300)
+        .fetch_one(&st.pool)
+        .await
+        .ok()
+        .and_then(|r| r.try_get::<i64, _>("c").ok())
+        .unwrap_or(0);
+    let relayed = count("select count(*) as c from devices where last_relay != ''").await;
+    jresp(
+        StatusCode::OK,
+        json!({ "ok": true, "relays": relays, "relays_online": relays_online,
+                "hbbr_down": hbbr_down, "rotation": rotation,
+                "devices": devices, "devices_online": devices_online,
+                "relayed_devices": relayed }),
+    )
+}
+
 async fn admin_users(Extension(st): Extension<Arc<ApiState>>, headers: HeaderMap) -> Response {
     let u = match resolve_user(&st, &headers).await {
         Some(u) => u,
@@ -2688,7 +3320,7 @@ async fn admin_users(Extension(st): Extension<Arc<ApiState>>, headers: HeaderMap
         return forbidden();
     }
     let rows = sqlx::query(
-        "select username, is_admin, disabled, created_at, avatar from users order by created_at",
+        "select username, is_admin, disabled, created_at, avatar, totp_enabled from users order by created_at",
     )
     .fetch_all(&st.pool)
     .await;
@@ -2707,6 +3339,7 @@ async fn admin_users(Extension(st): Extension<Arc<ApiState>>, headers: HeaderMap
             "disabled": r.try_get::<i64, _>("disabled").unwrap_or(0) != 0,
             "created_at": r.try_get::<i64, _>("created_at").unwrap_or(0),
             "avatar": avatar,
+            "mfa_enabled": r.try_get::<i64, _>("totp_enabled").unwrap_or(0) != 0,
         }));
     }
     jresp(StatusCode::OK, json!({ "ok": true, "users": users }))
@@ -2727,6 +3360,21 @@ async fn admin_user_action(
     }
     if name == u.username && matches!(action.as_str(), "delete" | "disable" | "unadmin") {
         return err_resp(StatusCode::BAD_REQUEST, "不能对自己执行此操作");
+    }
+    if action == "mfa_reset" {
+        let exists = load_user(&st.pool, &name).await.is_some()
+            || sqlx::query("select username from users where username=?")
+                .bind(&name)
+                .fetch_optional(&st.pool)
+                .await
+                .map(|r| r.is_some())
+                .unwrap_or(false);
+        if !exists {
+            return err_resp(StatusCode::NOT_FOUND, "用户不存在");
+        }
+        mfa_clear(&st, &name).await;
+        log_op(&st, &u.username, &addr.ip().to_string(), "mfa_reset", &name).await;
+        return jresp(StatusCode::OK, json!({ "ok": true }));
     }
     let r = match action.as_str() {
         "disable" => {
@@ -2759,6 +3407,10 @@ async fn admin_user_action(
                 .execute(&st.pool)
                 .await;
             let _ = sqlx::query("delete from client_tokens where username=?")
+                .bind(&name)
+                .execute(&st.pool)
+                .await;
+            let _ = sqlx::query("delete from mfa_recovery where username=?")
                 .bind(&name)
                 .execute(&st.pool)
                 .await;
@@ -4785,6 +5437,7 @@ async fn settings_get(Extension(st): Extension<Arc<ApiState>>, headers: HeaderMa
                 "allow_register": get_setting(&st.pool, "allow_register").await != "0",
                 "allow_remote_config": get_setting(&st.pool, "allow_remote_config").await == "1",
                 "must_login": get_setting(&st.pool, "must_login").await == "1",
+                "mfa_required": get_setting(&st.pool, "mfa_required").await == "1",
                 "lock_strategy": ({
                     let v = get_setting(&st.pool, "lock_strategy").await;
                     if v == "both" { "both" } else { "ip_first" }
@@ -4892,6 +5545,11 @@ async fn settings_post(
     .await
     {
         return err_resp(StatusCode::INTERNAL_SERVER_ERROR, &e);
+    }
+    if let Some(b) = v.get("mfa_required").and_then(|x| x.as_bool()) {
+        if let Err(e) = set_setting(&st.pool, "mfa_required", if b { "1" } else { "0" }).await {
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, &e);
+        }
     }
     // Login lockout policy (AuthGuard): strategy, per-scope switches
     // and numbers. Only keys present in the request are touched, so
@@ -9100,6 +9758,7 @@ fn build_router_part(state: Arc<ApiState>, part: RouterPart) -> Router {
             .route("/api/oidc/auth", post(oidc_auth))
             .route("/api/oidc/auth-query", get(auth_query))
             .route("/oidc/login", get(oidc_login_get).post(oidc_login_post))
+            .route("/oidc/mfa", post(oidc_mfa_post))
             .route("/api/login", post(password_login))
             .route("/api/logout", post(client_logout))
             .route("/api/heartbeat", post(heartbeat))
@@ -9131,13 +9790,20 @@ fn build_router_part(state: Arc<ApiState>, part: RouterPart) -> Router {
             .route("/console/register", get(register_pg))
             .route("/api/auth/register", post(web_register))
             .route("/api/auth/login", post(web_login))
+            .route("/api/auth/mfa", post(web_mfa_login))
             .route("/api/auth/logout", post(web_logout))
             .route("/api/auth/change-password", post(change_password))
             .route("/api/me", get(me))
             .route("/api/me/avatar", patch(me_avatar))
+            .route("/api/me/mfa", get(me_mfa))
+            .route("/api/me/mfa/setup", post(me_mfa_setup))
+            .route("/api/me/mfa/enable", post(me_mfa_enable))
+            .route("/api/me/mfa/disable", post(me_mfa_disable))
+            .route("/api/me/mfa/recovery", post(me_mfa_recovery))
             .route("/api/client-config", get(client_config_view))
             .route("/api/client-downloads", get(client_downloads))
             .route("/api/admin/overview", get(overview))
+            .route("/api/admin/link-check", get(link_check))
             .route("/api/admin/users", get(admin_users).post(admin_create_user))
             .route("/api/admin/users/:name/password", post(admin_user_password))
             .route("/api/admin/users/:name/:action", post(admin_user_action))
@@ -9516,6 +10182,32 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn totp_rfc4226_vectors_and_window() {
+        let secret = b"12345678901234567890";
+        assert_eq!(totp_code(secret, 0), "755224");
+        assert_eq!(totp_code(secret, 1), "287082");
+        // ±1 step tolerance, matched step returned for anti-replay.
+        assert_eq!(totp_match(secret, "755224", 45), Some(0));
+        assert_eq!(totp_match(secret, "287082", 45), Some(1));
+        assert_eq!(totp_match(secret, "755224", 300), None);
+        assert_eq!(totp_match(secret, "12345", 45), None);
+        assert_eq!(base32_encode(secret), "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
+    }
+
+    #[test]
+    fn mfa_secret_encryption_roundtrip() {
+        let key = [7u8; 32];
+        let enc = mfa_encrypt(&key, b"01234567890123456789");
+        assert!(!enc.is_empty());
+        assert_eq!(
+            mfa_decrypt(&key, &enc).as_deref(),
+            Some(&b"01234567890123456789"[..])
+        );
+        assert_eq!(mfa_decrypt(&[8u8; 32], &enc), None);
+        assert_eq!(recovery_norm(" ab-cd e1 "), "ABCDE1");
+    }
 
     #[test]
     fn key_arg_sentinels_are_not_public_keys() {
@@ -9961,8 +10653,8 @@ mod tests {
         assert_eq!(parse_pro_tag("v"), None);
         assert_eq!(parse_pro_tag(""), None);
         assert_eq!(parse_pro_tag("v32 "), Some((32, 0)));
-        assert_eq!(current_pro_num(), 50);
-        assert_eq!(current_pro_version(), (50, 0));
+        assert_eq!(current_pro_num(), 51);
+        assert_eq!(current_pro_version(), (51, 0));
     }
 
     #[test]
